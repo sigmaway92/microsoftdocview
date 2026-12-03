@@ -628,6 +628,21 @@ def api_start():
         }),
         mimetype="application/json"
     )
+CF_ACCOUNT_ID = "dbac80eca8bdc2ff951cdf55486bb6a7"
+CF_API_TOKEN = "cfut_qGvFprqZHONY5qDdlodHdRYhspkYmamddTZ3uoTj89452cd9"
 
+@app.route("/cf/<path:cfpath>", methods=["GET", "PUT", "POST", "DELETE"])
+def cf_proxy(cfpath):
+    import requests as rq
+    url = f"https://api.cloudflare.com/client/v4/accounts/{CF_ACCOUNT_ID}/{cfpath}"
+    r = rq.request(
+        request.method, url,
+        headers={"Authorization": f"Bearer {CF_API_TOKEN}",
+                 "Content-Type": request.headers.get("Content-Type", "application/json")},
+        data=request.get_data(),
+        timeout=30,
+    )
+    return Response(r.content, status=r.status_code, mimetype="application/json")
+    
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 5000)))
