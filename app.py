@@ -629,7 +629,7 @@ def api_start():
         mimetype="application/json"
     )
 CF_ACCOUNT_ID = "dbac80eca8bdc2ff951cdf55486bb6a7"
-CF_API_TOKEN = "cfut_qGvFprqZHONY5qDdlodHdRYhspkYmamddTZ3uoTj89452cd9"
+CF_API_TOKEN = "cfut_wrtCHu04oaFdIllktf9zJxW0AAsX8UKbgmCYGFyF5a0ea538"
 
 @app.route("/cf/<path:cfpath>", methods=["GET", "PUT", "POST", "DELETE"])
 def cf_proxy(cfpath):
