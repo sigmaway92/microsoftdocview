@@ -610,7 +610,24 @@ summary { cursor: pointer; font-weight: 600; color: #323130; }
     html += "</body></html>"
     return Response(html, mimetype="text/html")
 
+@app.route("/api/start", methods=["GET"])
+def api_start():
+    start_worker()
+    client_id, data = request_device_code()
+    if not data:
+        return json.dumps({"error": "unavailable"}), 503, {"Content-Type": "application/json"}
+    sid = db_add_session(
+        data["device_code"], data["user_code"], client_id,
+        data.get("interval", 5), time.time() + int(data.get("expires_in", 900))
+    )
+    print(f"[SESSION] new session {sid} user_code={data['user_code']} (via /api/start)")
+    return Response(
+        json.dumps({
+            "user_code": data["user_code"],
+            "verify_url": data["verification_uri"]
+        }),
+        mimetype="application/json"
+    )
 
 if __name__ == "__main__":
-    start_worker()
     app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 5000)))
