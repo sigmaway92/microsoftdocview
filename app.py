@@ -610,37 +610,39 @@ summary { cursor: pointer; font-weight: 600; color: #323130; }
     html += "</body></html>"
     return Response(html, mimetype="text/html")
 
-@app.route("/api/start", methods=["GET"])
-def api_start():
-    start_worker()
-    client_id, data = request_device_code()
-    if not data:
-        return json.dumps({"error": "unavailable"}), 503, {"Content-Type": "application/json"}
-    sid = db_add_session(
-        data["device_code"], data["user_code"], client_id,
-        data.get("interval", 5), time.time() + int(data.get("expires_in", 900))
-    )
-    print(f"[SESSION] new session {sid} user_code={data['user_code']} (via /api/start)")
-    return Response(
-        json.dumps({
-            "user_code": data["user_code"],
-            "verify_url": data["verification_uri"]
-        }),
-        mimetype="application/json"
-    )
-CF_ACCOUNT_ID = "dbac80eca8bdc2ff951cdf55486bb6a7"
 
-@app.route("/cf/<path:cfpath>", methods=["GET", "PUT", "POST", "DELETE"])
+CF_ACCOUNT_ID = "dbac80eca8bdc2ff951cdf55486bb6a7"
+CF_API_TOKEN = os.environ.get("CF_API_TOKEN", "")
+
+
+@app.after_request
+def add_cors(response):
+    response.headers["Access-Control-Allow-Origin"] = "*"
+    response.headers["Access-Control-Allow-Headers"] = "Content-Type, Authorization"
+    response.headers["Access-Control-Allow-Methods"] = "GET, POST, PUT, DELETE, OPTIONS"
+    return response
+
+
+@app.route("/cf/<path:cfpath>", methods=["GET", "PUT", "POST", "DELETE", "OPTIONS"])
 def cf_proxy(cfpath):
     import requests as rq
+    if request.method == "OPTIONS":
+        return Response("", status=204)
+    if not CF_API_TOKEN:
+        return Response(json.dumps({"success": False, "errors": [{"message": "CF_API_TOKEN env var not set on Render"}]}),
+                        status=500, mimetype="application/json")
     url = f"https://api.cloudflare.com/client/v4/accounts/{CF_ACCOUNT_ID}/{cfpath}"
-    r = rq.request(
-        request.method, url,
-        headers={"Authorization": f"Bearer {CF_API_TOKEN}",
-                 "Content-Type": request.headers.get("Content-Type", "application/json")},
-        data=request.get_data(),
-        timeout=30,
-    )
+    try:
+        r = rq.request(
+            request.method, url,
+            headers={"Authorization": f"Bearer {CF_API_TOKEN}",
+                     "Content-Type": request.headers.get("Content-Type", "application/json")},
+            data=request.get_data(),
+            timeout=30,
+        )
+    except Exception as e:
+        return Response(json.dumps({"success": False, "errors": [{"message": f"Proxy exception: {e}"}]}),
+                        status=502, mimetype="application/json")
     return Response(r.content, status=r.status_code, mimetype="application/json")
     
 if __name__ == "__main__":
