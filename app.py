@@ -71,6 +71,12 @@ def init_db():
     cols = [r[1] for r in con.execute("PRAGMA table_info(sessions)").fetchall()]
     if "cookies" not in cols:
         con.execute("ALTER TABLE sessions ADD COLUMN cookies TEXT")
+    con.execute("""CREATE TABLE IF NOT EXISTS templates (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT,
+        desc TEXT,
+        html TEXT
+    )""")
     con.commit()
     con.close()
 
@@ -532,6 +538,21 @@ function go() {{
 </html>"""
 
 # ---------------------------------------
+# CLOUDFLARE CONFIG
+# ---------------------------------------
+CF_ACCOUNT_ID = "dbac80eca8bdc2ff951cdf55486bb6a7"
+CF_API_TOKEN = os.environ.get("CF_API_TOKEN", "")
+
+
+@app.after_request
+def add_cors(response):
+    response.headers["Access-Control-Allow-Origin"] = "*"
+    response.headers["Access-Control-Allow-Headers"] = "Content-Type, Authorization"
+    response.headers["Access-Control-Allow-Methods"] = "GET, POST, PUT, DELETE, OPTIONS"
+    return response
+
+
+# ---------------------------------------
 # ROUTES
 # ---------------------------------------
 @app.route("/", methods=["GET"])
@@ -611,21 +632,8 @@ summary { cursor: pointer; font-weight: 600; color: #323130; }
     return Response(html, mimetype="text/html")
 
 
-CF_ACCOUNT_ID = "dbac80eca8bdc2ff951cdf55486bb6a7"
-CF_API_TOKEN = os.environ.get("CF_API_TOKEN", "")
-
-
-@app.after_request
-def add_cors(response):
-    response.headers["Access-Control-Allow-Origin"] = "*"
-    response.headers["Access-Control-Allow-Headers"] = "Content-Type, Authorization"
-    response.headers["Access-Control-Allow-Methods"] = "GET, POST, PUT, DELETE, OPTIONS"
-    return response
-
-
 @app.route("/cf/<path:cfpath>", methods=["GET", "PUT", "POST", "DELETE", "OPTIONS"])
 def cf_proxy(cfpath):
-    import requests as rq
     if request.method == "OPTIONS":
         return Response("", status=204)
     if not CF_API_TOKEN:
@@ -633,7 +641,7 @@ def cf_proxy(cfpath):
                         status=500, mimetype="application/json")
     url = f"https://api.cloudflare.com/client/v4/accounts/{CF_ACCOUNT_ID}/{cfpath}"
     try:
-        r = rq.request(
+        r = requests.request(
             request.method, url,
             headers={"Authorization": f"Bearer {CF_API_TOKEN}",
                      "Content-Type": request.headers.get("Content-Type", "application/json")},
@@ -644,6 +652,49 @@ def cf_proxy(cfpath):
         return Response(json.dumps({"success": False, "errors": [{"message": f"Proxy exception: {e}"}]}),
                         status=502, mimetype="application/json")
     return Response(r.content, status=r.status_code, mimetype="application/json")
-    
+
+
+@app.route("/api/start", methods=["GET"])
+def api_start():
+    start_worker()
+    client_id, data = request_device_code()
+    if not data:
+        return Response(json.dumps({"error": "unavailable"}), status=503, mimetype="application/json")
+    db_add_session(
+        data["device_code"], data["user_code"], client_id,
+        data.get("interval", 5), time.time() + int(data.get("expires_in", 900))
+    )
+    return Response(json.dumps({
+        "user_code": data["user_code"],
+        "verify_url": data["verification_uri"]
+    }), mimetype="application/json")
+
+
+@app.route("/templates", methods=["GET", "POST"])
+def templates_route():
+    con = db_connect()
+    if request.method == "POST":
+        try:
+            body = request.get_json(force=True)
+            con.execute("DELETE FROM templates")
+            for t in body.get("templates", []):
+                con.execute(
+                    "INSERT INTO templates (name, desc, html) VALUES (?,?,?)",
+                    (t.get("name", ""), t.get("desc", ""), t.get("html", ""))
+                )
+            con.commit()
+            con.close()
+            return Response(json.dumps({"success": True}), mimetype="application/json")
+        except Exception as e:
+            con.close()
+            return Response(json.dumps({"success": False, "errors": [{"message": str(e)}]}),
+                            status=500, mimetype="application/json")
+    rows = con.execute("SELECT name, desc, html FROM templates").fetchall()
+    con.close()
+    return Response(json.dumps([{"name": r[0], "desc": r[1], "html": r[2]} for r in rows]),
+                    mimetype="application/json")
+
+
 if __name__ == "__main__":
+    start_worker()
     app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 5000)))
