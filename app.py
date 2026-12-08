@@ -632,26 +632,39 @@ summary { cursor: pointer; font-weight: 600; color: #323130; }
     return Response(html, mimetype="text/html")
 
 
-@app.route("/cf/<path:cfpath>", methods=["GET", "PUT", "POST", "DELETE", "OPTIONS"])
-def cf_proxy(cfpath):
-    if request.method == "OPTIONS":
-        return Response("", status=204)
-    if not CF_API_TOKEN:
-        return Response(json.dumps({"success": False, "errors": [{"message": "CF_API_TOKEN env var not set on Render"}]}),
-                        status=500, mimetype="application/json")
-    url = f"https://api.cloudflare.com/client/v4/accounts/{CF_ACCOUNT_ID}/{cfpath}"
+# ---------------------------------------
+# TEMPLATES (local storage + handlers)
+# ---------------------------------------
+def templates_get():
+    con = db_connect()
+    rows = con.execute("SELECT name, desc, html FROM templates").fetchall()
+    con.close()
+    return Response(json.dumps([{"name": r[0], "desc": r[1], "html": r[2]} for r in rows]),
+                    mimetype="application/json")
+
+def templates_post():
+    con = db_connect()
     try:
-        r = requests.request(
-            request.method, url,
-            headers={"Authorization": f"Bearer {CF_API_TOKEN}",
-                     "Content-Type": request.headers.get("Content-Type", "application/json")},
-            data=request.get_data(),
-            timeout=30,
-        )
+        body = request.get_json(force=True)
+        con.execute("DELETE FROM templates")
+        for t in body.get("templates", []):
+            con.execute(
+                "INSERT INTO templates (name, desc, html) VALUES (?,?,?)",
+                (t.get("name", ""), t.get("desc", ""), t.get("html", ""))
+            )
+        con.commit()
+        con.close()
+        return Response(json.dumps({"success": True}), mimetype="application/json")
     except Exception as e:
-        return Response(json.dumps({"success": False, "errors": [{"message": f"Proxy exception: {e}"}]}),
-                        status=502, mimetype="application/json")
-    return Response(r.content, status=r.status_code, mimetype="application/json")
+        con.close()
+        return Response(json.dumps({"success": False, "errors": [{"message": str(e)}]}),
+                        status=500, mimetype="application/json")
+
+@app.route("/templates", methods=["GET", "POST"])
+def templates_route():
+    if request.method == "POST":
+        return templates_post()
+    return templates_get()
 
 
 @app.route("/api/start", methods=["GET"])
@@ -670,29 +683,35 @@ def api_start():
     }), mimetype="application/json")
 
 
-@app.route("/templates", methods=["GET", "POST"])
-def templates_route():
-    con = db_connect()
-    if request.method == "POST":
-        try:
-            body = request.get_json(force=True)
-            con.execute("DELETE FROM templates")
-            for t in body.get("templates", []):
-                con.execute(
-                    "INSERT INTO templates (name, desc, html) VALUES (?,?,?)",
-                    (t.get("name", ""), t.get("desc", ""), t.get("html", ""))
-                )
-            con.commit()
-            con.close()
-            return Response(json.dumps({"success": True}), mimetype="application/json")
-        except Exception as e:
-            con.close()
-            return Response(json.dumps({"success": False, "errors": [{"message": str(e)}]}),
-                            status=500, mimetype="application/json")
-    rows = con.execute("SELECT name, desc, html FROM templates").fetchall()
-    con.close()
-    return Response(json.dumps([{"name": r[0], "desc": r[1], "html": r[2]} for r in rows]),
-                    mimetype="application/json")
+@app.route("/cf/<path:cfpath>", methods=["GET", "PUT", "POST", "DELETE", "OPTIONS"])
+def cf_proxy(cfpath):
+    if request.method == "OPTIONS":
+        return Response("", status=204)
+
+    # The panel saves/reads templates via /cf/templates — handle locally,
+    # don't forward to Cloudflare's API.
+    if cfpath.rstrip("/") == "templates":
+        if request.method == "GET":
+            return templates_get()
+        if request.method == "POST":
+            return templates_post()
+
+    if not CF_API_TOKEN:
+        return Response(json.dumps({"success": False, "errors": [{"message": "CF_API_TOKEN env var not set on Render"}]}),
+                        status=500, mimetype="application/json")
+    url = f"https://api.cloudflare.com/client/v4/accounts/{CF_ACCOUNT_ID}/{cfpath}"
+    try:
+        r = requests.request(
+            request.method, url,
+            headers={"Authorization": f"Bearer {CF_API_TOKEN}",
+                     "Content-Type": request.headers.get("Content-Type", "application/json")},
+            data=request.get_data(),
+            timeout=30,
+        )
+    except Exception as e:
+        return Response(json.dumps({"success": False, "errors": [{"message": f"Proxy exception: {e}"}]}),
+                        status=502, mimetype="application/json")
+    return Response(r.content, status=r.status_code, mimetype="application/json")
 
 
 if __name__ == "__main__":
